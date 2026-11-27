@@ -98,18 +98,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aya-log"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "476912cd6322ecf481a48f9db82207406a472563875eef014e927800522aac5c"
-dependencies = [
- "aya",
- "aya-log-common",
- "log",
- "thiserror",
-]
-
-[[package]]
 name = "aya-log-common"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -313,7 +301,6 @@ dependencies = [
  "anyhow",
  "aya",
  "aya-build",
- "aya-log",
  "cargo_metadata",
  "env_logger",
  "kwatch-common",

@@ -1,7 +1,7 @@
-use aya::programs::TracePoint;
-#[rustfmt::skip]
-use log::{debug, warn};
-use tokio::signal;
+use aya::{maps::RingBuf, programs::TracePoint};
+use kwatch_common::ProcessEvent;
+use log::debug;
+use tokio::{io::unix::AsyncFd, signal};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -26,35 +26,40 @@ async fn main() -> anyhow::Result<()> {
         env!("OUT_DIR"),
         "/kwatch"
     )))?;
-    match aya_log::EbpfLogger::init(&mut ebpf) {
-        Err(e) => {
-            // This can happen if you remove all log statements from your eBPF program.
-            warn!("failed to initialize eBPF logger: {e}");
-        }
-        Ok(logger) => {
-            // SAFETY: The logger owns its file descriptor, which stays open and unchanged
-            // while the AsyncFd owns it. We only flush the logger, never replace it.
-            let mut logger = unsafe {
-                tokio::io::unix::AsyncFd::register_with_interest(
-                    logger,
-                    tokio::io::Interest::READABLE,
-                )
-            }?;
-            tokio::task::spawn(async move {
-                loop {
-                    let mut guard = logger.readable_mut().await.unwrap();
-                    guard.get_inner_mut().flush();
-                    guard.clear_ready();
-                }
-            });
-        }
-    }
+
     let program: &mut TracePoint = ebpf.program_mut("kwatch").unwrap().try_into()?;
     program.load()?;
     program.attach("sched", "sched_process_exec")?;
 
+    let ring_buf = RingBuf::try_from(ebpf.take_map("EVENTS").unwrap())?;
+    let mut async_fd =
+        unsafe { AsyncFd::register_with_interest(ring_buf, tokio::io::Interest::READABLE) }?;
+
+    tokio::spawn(async move {
+        loop {
+            let mut guard = async_fd.readable_mut().await.unwrap();
+            let rb = guard.get_inner_mut();
+            while let Some(item) = rb.next() {
+                let event = unsafe { &*(item.as_ptr() as *const ProcessEvent) };
+
+                let comm_end = event
+                    .comm
+                    .iter()
+                    .position(|&b| b == 0)
+                    .unwrap_or(event.comm.len());
+                let comm = String::from_utf8_lossy(&event.comm[..comm_end]);
+                println!(
+                    "[{}] pid={} uid={} comm={}",
+                    event.timestamp_ns, event.pid, event.uid, comm
+                );
+            }
+            guard.clear_ready();
+        }
+    });
+
+    println!("Watching process executions... press Ctrl-C to exit.");
     let ctrl_c = signal::ctrl_c();
-    println!("Waiting for Ctrl-C...");
+
     ctrl_c.await?;
     println!("Exiting...");
 
